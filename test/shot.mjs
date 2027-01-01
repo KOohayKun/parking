@@ -30,7 +30,7 @@ async function open(opts) {
   });
   const t0 = Date.now();
   await page.goto('http://localhost:8765/', { waitUntil: 'load' });
-  await page.waitForFunction(() => window.__parking && window.__parking.state.dest && window.__parking.map && window.__parking.map.loaded(), null, { timeout: 60000 }).catch((e) => logs.push('wait failed: ' + e.message.slice(0, 200)));
+  await page.waitForFunction(() => window.__parking && window.__parking.map && window.__parking.map.loaded(), null, { timeout: 60000 }).catch((e) => logs.push('wait failed: ' + e.message.slice(0, 200)));
   await page.waitForTimeout(1500);
   return { ctx, page, ms: Date.now() - t0 };
 }
@@ -64,8 +64,13 @@ if (which === 'all' || which === 'phone') {
   await page.screenshot({ path: out + '/7-route.png' });
   console.log('route head:', (await page.locator('#route-head').innerText()).replace(/\n+/g, ' | '));
   console.log('route view:', (await page.locator('#route-view').innerText()).replace(/\n+/g, ' | ').slice(0, 600));
-  await page.locator('[data-fit="walk"]').click(); await idle(page, 1500);
-  await page.screenshot({ path: out + '/8-route-walk-zoom.png' });
+  await page.locator('#route-back').click(); await idle(page, 700);
+  await page.locator('#go-direct').click(); await idle(page, 1800);
+  await page.screenshot({ path: out + '/8-direct.png' });
+  console.log('direct view:', (await page.locator('#route-head').innerText()).replace(/\n+/g, ' | '), '||', (await page.locator('.leg.swap').innerText()).replace(/\n+/g, ' | '));
+  await page.locator('#route-back').click(); await idle(page, 500);
+  await page.fill('#q', 'trg slobode'); await idle(page, 300); await page.keyboard.press('Enter'); await idle(page, 1800);
+  await page.screenshot({ path: out + '/8b-center.png' });
   await ctx.close();
 }
 if (which === 'all' || which === 'dark') {

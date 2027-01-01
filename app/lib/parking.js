@@ -85,7 +85,9 @@ export function accessLabel(p) {
 
 export function capLabel(p) {
   if (!p.cap) return '';
-  const n = p.cap;
+  let n = p.cap;
+  // a count worked out from the area is only a rough figure: do not show it to the last digit
+  if (p.capEstimated) n = n >= 1000 ? Math.round(n / 100) * 100 : n >= 200 ? Math.round(n / 50) * 50 : n >= 40 ? Math.round(n / 10) * 10 : n >= 15 ? Math.round(n / 5) * 5 : n;
   const word = n % 10 === 1 && n % 100 !== 11 ? 'место' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'места' : 'мест';
   return (p.capEstimated ? '≈' : '') + n + ' ' + word;
 }

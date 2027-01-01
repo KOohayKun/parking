@@ -2,6 +2,7 @@
 // and describes how each layer looks in the light and the dark theme.
 
 import { decodeLonLat } from './geo.js';
+import { signImage, feeKind, KINDS, FEES } from './icons.js';
 
 export const PALETTE = {
   light: {
@@ -76,7 +77,7 @@ export function parkingGeoJSON(parks) {
   const shapes = [];
   const points = [];
   for (const p of parks) {
-    const props = { i: p.index, k: p.kind === 'multi' || p.kind === 'under' ? 'garage' : p.kind, a: p.access, c: p.cap || 0 };
+    const props = { i: p.index, k: p.kind === 'multi' || p.kind === 'under' ? 'garage' : p.kind, a: p.access, c: p.cap || 0, f: feeKind(p) };
     if (p.raw.g) {
       const coords = decodeLonLat(p.raw.g);
       if (p.isLine) shapes.push({ type: 'Feature', properties: { ...props, l: 1 }, geometry: { type: 'LineString', coordinates: coords } });
@@ -171,16 +172,13 @@ export function layers(theme, showPrivate) {
     label('label-major', [0, 1, 2, 3], 12.6, ['interpolate', ['linear'], ['zoom'], 12.6, 10.5, 18, 14]),
   );
   L.push(
-    { id: 'pk-dot', type: 'circle', source: 'parking-pt', maxzoom: 15.5, filter: vis,
+    { id: 'pk-dot', type: 'circle', source: 'parking-pt', maxzoom: 14.8, filter: vis,
       paint: { 'circle-color': pkColor, 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 13, 2.6, 15.5, 5],
         'circle-stroke-color': P.halo, 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 12, 0, 14, 1] } },
-    { id: 'pk-badge', type: 'circle', source: 'parking-pt', minzoom: 15.5,
-      filter: ['all', vis, ['!=', ['get', 'k'], 'street'], ['any', ['>=', ['zoom'], 17], ['>=', ['get', 'c'], 12]]],
-      paint: { 'circle-color': pkColor, 'circle-radius': ['interpolate', ['linear'], ['zoom'], 15.5, 6.5, 18, 10], 'circle-stroke-color': P.halo, 'circle-stroke-width': 1.5 } },
-    { id: 'pk-letter', type: 'symbol', source: 'parking-pt', minzoom: 15.5,
-      filter: ['all', vis, ['!=', ['get', 'k'], 'street'], ['any', ['>=', ['zoom'], 17], ['>=', ['get', 'c'], 12]]],
-      layout: { 'text-field': 'P', 'text-font': ['bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 15.5, 9, 18, 13], 'text-allow-overlap': true, 'text-ignore-placement': true },
-      paint: { 'text-color': P.pkText } },
+// every parking place carries a sign that says what it is: car park, garage or kerbside, paid or free
+    { id: 'pk-sign', type: 'symbol', source: 'parking-pt', minzoom: 14.8, filter: vis,
+      layout: { 'icon-image': ['concat', 'pk-', ['get', 'k'], '-', ['get', 'f']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 14.8, 0.6, 17, 0.88, 18.5, 1.05],
+        'icon-padding': 0, 'symbol-sort-key': ['-', 0, ['get', 'c']] } },
     { id: 'house', type: 'symbol', source: 'houses', minzoom: 17, layout: { 'text-field': ['get', 'h'], 'text-font': ['regular'], 'text-size': 9.5, 'text-padding': 2 },
       paint: { 'text-color': P.house, 'text-halo-color': P.halo, 'text-halo-width': 1 } },
     { id: 'poi', type: 'symbol', source: 'pois', minzoom: 16.6,
@@ -234,10 +232,27 @@ export function buildStyle(theme, data, showPrivate) {
   };
 }
 
+/** The sign images the map needs. They are drawn on demand: the map asks for a missing image by name. */
+export function ensureSign(map, id, theme) {
+  const m = /^pk-(lot|garage|street)-(paid|free|unknown)$/.exec(id);
+  if (!m || map.hasImage(id)) return;
+  map.addImage(id, signImage(m[1], m[2], signColors(theme)), { pixelRatio: 2 });
+}
+function signColors(theme) {
+  const P = PALETTE[theme];
+  return { lot: P.lot, garage: P.garage, street: P.street, ink: theme === 'dark' ? '#241500' : '#2a1a00', edge: P.halo };
+}
+
 /** Recolour an existing map for another theme without reloading its data. */
 export function repaint(map, theme, showPrivate) {
   for (const l of layers(theme, showPrivate)) {
     if (!map.getLayer(l.id)) continue;
     for (const [k, v] of Object.entries(l.paint || {})) map.setPaintProperty(l.id, k, v);
+  }
+  for (const kind of KINDS) {
+    for (const fee of FEES) {
+      const id = `pk-${kind}-${fee}`;
+      if (map.hasImage(id)) map.updateImage(id, signImage(kind, fee, signColors(theme)));
+    }
   }
 }

@@ -14,9 +14,11 @@
 - `tools/drive_flags.py` — добавляет в дороги одностороннее движение на кругах, закрытые проезды и столбики (`raw/drive.json`).
 - `tools/make_pwa.py` — делает из `app/` устанавливаемую версию (`pwa/`): свои шрифты, иконка, работа без сети.
   Шрифты берутся из npm-пакетов `@fontsource/sofia-sans` и `@fontsource/sofia-sans-condensed`.
+- `tools/voice.py` — записывает голосовые подсказки (`app/voice/`) нейросетевыми голосами Piper «Денис» и «Дмитрий».
 - `test/` — проверки в headless Chrome (Playwright): поиск и список, маршрут, имитация поездки по GPS, запуск без сети.
 
 ## Данные и лицензии
 
 Карта: © участники OpenStreetMap, лицензия ODbL (снимок от 31 декабря 2026 года, район Нови-Сада).
 Карта рисуется библиотекой MapLibre GL JS (BSD-3-Clause). Шрифты Sofia Sans — SIL Open Font License 1.1.
+Голоса подсказок записаны моделями Piper, обученными на наборах NabuCasa voice-datasets (CC0, общественное достояние).

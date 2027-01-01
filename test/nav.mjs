@@ -11,9 +11,10 @@ const START = { latitude: 45.24919, longitude: 19.81788 }; // Futoška 100
 const ctx = await browser.newContext({ viewport: { width: 412, height: 860 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'ru-RU', permissions: ['geolocation'], geolocation: START });
 const page = await ctx.newPage();
 const errs = []; page.on('pageerror', (e) => errs.push(String(e.message).slice(0, 300)));
+const clips = []; page.on('request', (r) => { const m = /\/voice\/(\w+)\/([\w-]+)\.mp3/.exec(r.url()); if (m) clips.push(m[2]); });
 await page.route('**/*', (route) => { const u = route.request().url(); if (u.includes('maplibre-gl.min.js')) return route.fulfill({ path: 'node_modules/maplibre-gl/dist/maplibre-gl.js', contentType: 'text/javascript' }); if (u.startsWith('http://localhost:8768')) return route.continue(); return route.abort(); });
 await page.goto('http://localhost:8768/');
-await page.waitForFunction(() => window.__parking && window.__parking.state.dest && window.__parking.map && window.__parking.map.loaded(), null, { timeout: 60000 });
+await page.waitForFunction(() => window.__parking && window.__parking.map && window.__parking.map.loaded(), null, { timeout: 60000 });
 await page.waitForTimeout(1000);
 const ok = (name, cond, extra = '') => console.log((cond ? 'PASS ' : 'FAIL ') + name + (extra ? '  — ' + extra : ''));
 const P = (fn, arg) => page.evaluate(fn, arg);
@@ -98,5 +99,21 @@ ok('search offers parking near me', (await item.innerText()).includes('Парк�
 await item.click(); await page.waitForTimeout(1200);
 const nm = await P(() => ({ label: window.__parking.state.dest.label, n: window.__parking.ranked.list.length, d: Math.round(window.__parking.ranked.list[0].walk) }));
 ok('parking near me uses the current position', nm.label === 'Рядом со мной' && nm.n > 0, `${nm.n} places, nearest ${nm.d} m`);
+ok('prompts are spoken with the recorded voice', clips.includes('go') && clips.some((c) => c.startsWith('far-')) && clips.some((c) => c.startsWith('near-')) && clips.includes('reroute') && clips.includes('parked'), [...new Set(clips)].join(' '));
+
+// straight to the place; on the way one tap turns the guidance to the nearest parking place
+await ctx.setGeolocation({ ...START, accuracy: 8 }); await page.waitForTimeout(600);
+await page.fill('#q', 'zmaj jovina 4'); await page.waitForTimeout(250); await page.keyboard.press('Enter'); await page.waitForTimeout(1300);
+await page.locator('#go-direct').click(); await page.waitForTimeout(1500);
+await page.locator('[data-act="go"]').click(); await page.waitForTimeout(1500);
+const G1 = await P(() => { const W = window.__parking; return { on: W.nav.on, direct: !!W.route.entry.direct, cls: document.body.className, coords: W.route.drive.coords }; });
+ok('guidance straight to the place', G1.on && G1.direct && /direct/.test(G1.cls) && (await page.locator('#nav-park').isVisible()) && /до места|Направо|Налево|Прямо|Разворот/.test((await banner()).text), (await banner()).text);
+await follow(G1.coords, 0.02, 0.3, 40);
+await page.screenshot({ path: 'test/shots/n5-direct.png' });
+await page.locator('#nav-park').click(); await page.waitForTimeout(1200);
+const G2 = await P(() => { const W = window.__parking; return { on: W.nav.on, direct: !!W.route.entry.direct, park: W.route.entry.p && W.route.entry.p.index, best: W.ranked.list[0].p.index, cls: document.body.className, from: W.route.drive.coords[0], pos: [W.geo.pos.lon, W.geo.pos.lat] }; });
+ok('the P button turns the guidance to the nearest parking place', G2.on && !G2.direct && G2.park === G2.best && !/direct/.test(G2.cls) && M(G2.from, G2.pos) < 120 && clips.includes('topark'), `parking #${G2.park}, route starts ${Math.round(M(G2.from, G2.pos))} m from the car`);
+await page.locator('#nav-stop').click(); await page.waitForTimeout(600);
+ok('stop returns to the route view', !(await P(() => window.__parking.nav.on)) && (await page.locator('#route-view').isVisible()));
 console.log('page errors:', errs.length, errs.slice(0, 5));
 await browser.close(); server.close();

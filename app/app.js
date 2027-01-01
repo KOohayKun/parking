@@ -7,8 +7,9 @@ import { buildSearch } from './lib/search.js';
 import { buildGraph } from './lib/graph.js';
 import { buildRouter } from './lib/route.js';
 import { makeTrack, locate, ahead, course, circle } from './lib/nav.js';
+import { signSvg, signKind, feeKind } from './lib/icons.js';
 import { prepareParking, rank, measure, driveTarget, minutes, title, feeLabel, accessLabel, capLabel, KIND_LABEL } from './lib/parking.js';
-import { buildStyle, repaint, layers, roadsGeoJSON, baseGeoJSON, parkingGeoJSON, detailGeoJSON } from './lib/mapstyle.js';
+import { buildStyle, repaint, layers, parkingFilter, ensureSign, roadsGeoJSON, baseGeoJSON, parkingGeoJSON, detailGeoJSON } from './lib/mapstyle.js';
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -85,7 +86,8 @@ let pickTarget = null; // 'dest' | 'origin' while the crosshair is shown
 let searchTarget = 'dest'; // the search box can also be borrowed to type the start address
 const geo = { ok: false, denied: false, id: null, pos: null, marker: null, follow: false, course: null, prev: null, last: null, wantOrigin: false, wantDest: false, wantNav: false };
 // guidance along the route while the position moves: the drive to the parking place, then the walk from it
-const nav = { on: false, phase: 'drive', track: null, steps: [], s: 0, off: 0, said: new Set(), voice: true, wake: null };
+const nav = { on: false, phase: 'drive', track: null, steps: [], s: 0, off: 0, said: new Set(), voice: true, voiceName: 'denis', wake: null };
+const DIRECT = 'dest'; // state.route when the drive goes straight to the destination, not to a parking place
 
 const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wide = () => matchMedia('(min-width: 900px)').matches;
@@ -119,12 +121,13 @@ function loadStore() {
     if (isPlace(s.home)) state.home = s.home;
     if (isPlace(s.origin)) state.origin = s.origin;
     if (s.voice === false) nav.voice = false;
+    if (['denis', 'dmitri', 'system'].includes(s.voiceName)) nav.voiceName = s.voiceName;
   } catch (e) { /* storage may be unavailable: the page works without it */ }
 }
 function saveStore() {
   try {
     const origin = state.origin && state.origin.kind !== 'gps' ? state.origin : null;
-    localStorage.setItem(STORE, JSON.stringify({ nav: state.nav, filters: state.filters, recent: state.recent, home: state.home, origin, voice: nav.voice }));
+    localStorage.setItem(STORE, JSON.stringify({ nav: state.nav, filters: state.filters, recent: state.recent, home: state.home, origin, voice: nav.voice, voiceName: nav.voiceName }));
   } catch (e) { /* ignore */ }
 }
 
@@ -195,14 +198,17 @@ function initMap(raw) {
     container: 'map', style, center: [19.8452, 45.2551], zoom: 13.2, minZoom: 9.5, maxZoom: 19,
     maxBounds: [[19.5, 45.1], [20.15, 45.43]], attributionControl: false, dragRotate: false, pitchWithRotate: false, fadeDuration: 120,
   });
+  map.on('styleimagemissing', (e) => ensureSign(map, e.id, theme()));
   map.touchZoomRotate.disableRotation();
   map.keyboard.disableRotation();
 
   map.on('click', (e) => {
     if (Date.now() < ignoreClickUntil || pickTarget || state.route !== null || nav.on) return;
     const pad = 9;
-    const ids = ['pk-fill', 'pk-kerb', 'pk-dot', 'pk-badge'].filter((id) => map.getLayer(id));
-    const feats = map.queryRenderedFeatures([[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]], { layers: ids });
+    const ids = ['pk-fill', 'pk-kerb', 'pk-dot', 'pk-sign'].filter((id) => map.getLayer(id));
+    // what is exactly under the finger wins; only when nothing is there, look a few pixels around
+    let feats = map.queryRenderedFeatures(e.point, { layers: ids });
+    if (!feats.length) feats = map.queryRenderedFeatures([[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]], { layers: ids });
     if (feats.length) pickParking(feats[0].properties.i);
   });
   map.on('contextmenu', (e) => { if (!pickTarget && !nav.on) setPoint(e.lngLat.lat, e.lngLat.lng); });
@@ -241,7 +247,7 @@ function initMap(raw) {
   map.on('zoom', () => {
     if (!detailLoaded && map.getZoom() >= 15.8) loadDetail();
   });
-  for (const id of ['pk-fill', 'pk-kerb', 'pk-dot', 'pk-badge']) {
+  for (const id of ['pk-fill', 'pk-kerb', 'pk-dot', 'pk-sign']) {
     map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
     map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
   }
@@ -266,11 +272,13 @@ function applyParkingFilters() {
   for (const l of layers(theme(), state.filters.showPrivate)) {
     if (l.id.startsWith('pk-') && map.getLayer(l.id)) map.setFilter(l.id, l.filter);
   }
+  applySignFilter();
 }
 
 function viewPadding() {
-  if (wide()) return { top: 40, bottom: 40, left: 456, right: 70 };
-  return { top: 128, bottom: sheetPx(state.sheet === 'full' ? 'half' : state.sheet) + 34, left: 40, right: 66 };
+  if (wide() && state.route !== null && route) return { top: 90, bottom: 40, left: 490, right: 70 };
+  const sheet = el.sheet.hidden ? 0 : sheetPx(state.sheet === 'full' ? 'half' : state.sheet);
+  return { top: wide() ? 90 : 128, bottom: sheet + (wide() ? 56 : 34), left: 40, right: 66 };
 }
 
 function fitTo(points, maxZoom = 17.2) {
@@ -329,7 +337,7 @@ function setDestination(d, opts = {}) {
     pin.setAttribute('aria-label', 'Место назначения');
   }
   if (map) destMarker.setLngLat([d.lon, d.lat]).addTo(map);
-  if (!wide() && state.sheet === 'full') setSheet('half');
+  if (state.sheet === 'full') state.sheet = 'half';
   drawRoute();
   recompute(true);
 }
@@ -380,53 +388,35 @@ function subLine(p) {
   return bits.join(' · ');
 }
 
-function rowHtml(r, n, hero) {
+/** One parking place as a card: its sign, the walk, the name, and the way there. */
+function rowHtml(r, hero) {
   const p = r.p;
-  const open = selected === p.index;
-  const [la, lo] = r.target;
   const name = escapeHtml(title(p));
-  const plate = Number.isFinite(r.walk) ? `<span class="plate"><b>${r.mins}</b><i>мин</i></span>` : '<span class="plate"><b>P</b></span>';
+  const time = Number.isFinite(r.walk) ? `<span class="res-time"><b>${r.mins} мин</b>пешком${r.approx ? ', примерно' : ''}</span>`
+    : r.far ? '<span class="res-time">далеко: пешком больше 1,5 км</span>' : '';
   const tag = r.picked ? '<span class="picked-tag">Выбрано на карте</span>' : hero ? '<span class="tag">Ближайшая</span>' : '';
-  let more = '';
-  if (open) {
-    const notes = [];
-    if (Number.isFinite(r.walk)) notes.push(`${r.approx ? 'Примерно ' : ''}${km(r.walk)} пешком до места`);
-    else if (r.far) notes.push('Далеко от выбранного места: пешком больше 1,5 км');
-    if (p.access === 'u') notes.push('доступ в карте не указан');
-    if (p.kind === 'street' && p.isLine) notes.push('парковка вдоль всей улицы');
-    if (p.info) notes.push('из карты: ' + p.info);
-    more = `<div class="res-more"><p>${escapeHtml(notes.join(' · '))}</p><div class="apps">` +
-      `<a class="go" href="${NAV[state.nav].url(f6(la), f6(lo))}" target="_blank" rel="noopener">${I.ext}${NAV[state.nav].name}</a>` +
-      `<button type="button" class="copy" data-c="${f6(la)}, ${f6(lo)}">Скопировать координаты</button></div></div>`;
-  }
-  const action = hero
-    ? `<div class="res-actions"><button type="button" class="btn route" data-route="${p.index}">${I.route}Маршрут</button></div>`
-    : `<button type="button" class="go-btn" data-route="${p.index}" aria-label="Маршрут до парковки: ${name}">${I.route}</button>`;
-  return `<li class="res ${kindClass(p)}${hero ? ' hero' : ''}${open ? ' on' : ''}" data-i="${p.index}">
-    <button type="button" class="res-main" aria-expanded="${open}">${plate}<span class="res-text">${tag}<span class="res-title">${n ? n + '. ' : ''}${name}</span><span class="res-sub">${subLine(p)}</span></span></button>${action}${more}</li>`;
+  return `<li class="res ${kindClass(p)}${hero ? ' hero' : ''}${selected === p.index ? ' on' : ''}" data-i="${p.index}">
+    <button type="button" class="res-main" aria-label="Показать на карте: ${name}">${signSvg(signKind(p), feeKind(p), 46)}<span class="res-text">${tag}${time}<span class="res-title">${name}</span><span class="res-sub">${subLine(p)}</span></span></button>
+    <button type="button" class="btn route" data-route="${p.index}">${I.route}Маршрут</button></li>`;
 }
 
 function renderList() {
   const d = state.dest;
+  const extra = ranked.extra && state.picked !== null ? rowHtml(ranked.extra, false) : '';
   el.head.hidden = !d;
   el.chips.hidden = !d;
   el.hint.hidden = !d;
+  el.empty.hidden = true;
   if (!d) {
-    el.results.innerHTML = ranked.extra ? rowHtml(ranked.extra, 0, false) : '';
+    el.results.innerHTML = extra;
     return;
   }
-  el.eyebrow.textContent = d.example ? 'Пример · парковки рядом с' : 'Парковки рядом с';
   el.dtitle.textContent = d.label;
-  el.dsub.textContent = d.example ? 'Это пример. Введи своё место в поиске сверху' : d.sub;
-  el.dsub.hidden = !el.dsub.textContent;
-
+  el.dsub.textContent = d.sub || '';
   const list = ranked.list;
-  el.summary.innerHTML = list.length ? `В радиусе километра: <b>${ranked.total}</b> ${plural(ranked.total, ['парковка', 'парковки', 'парковок'])}` : '';
-
-  let html = '';
-  if (ranked.extra && state.picked !== null) html += rowHtml(ranked.extra, 0, false);
-  list.forEach((r, i) => { html += rowHtml(r, i + 1, i === 0); });
-  el.results.innerHTML = html;
+  el.summary.textContent = list.length ? `${ranked.total} ${plural(ranked.total, ['парковка', 'парковки', 'парковок'])} в радиусе 1 км` : '';
+  el.results.innerHTML = extra + list.map((r, i) => rowHtml(r, i === 0)).join('');
+  el.results.scrollLeft = 0;
 
   const f = state.filters;
   const filtered = f.kind !== 'all' || f.freeOnly || f.noCustomers;
@@ -448,44 +438,59 @@ function render() {
   el.listView.hidden = routing;
   el.routeView.hidden = !routing;
   el.routeHead.hidden = !routing;
+  el.sheet.classList.toggle('routing', routing);
   if (routing) {
     el.head.hidden = true;
     renderRoute();
   } else renderList();
-  if (state.sheet === 'low' && !wide()) setSheet('low'); // the header may have changed height
+  syncSheet();
 }
 
 // ---------------------------------------------------------------- markers
-function addMarker(r, label, on) {
+// The nearest places get a large sign; all the others are drawn smaller by the map itself.
+function addMarker(r, on) {
   const wrap = document.createElement('div');
   wrap.className = 'mkw';
   const sign = document.createElement('span');
-  sign.className = 'mk ' + kindClass(r.p) + (on ? ' on' : '');
-  sign.textContent = label;
+  sign.className = 'mk' + (on ? ' on' : '');
+  sign.innerHTML = signSvg(signKind(r.p), feeKind(r.p), 38);
   wrap.appendChild(sign);
   wrap.addEventListener('click', (ev) => {
     ev.stopPropagation();
     ignoreClickUntil = Date.now() + 300;
     if (state.route === null) select(r.p.index, false);
   });
-  markers.push(new maplibregl.Marker({ element: wrap, anchor: 'bottom', offset: [0, -9] }).setLngLat([r.target[1], r.target[0]]).addTo(map));
+  const m = new maplibregl.Marker({ element: wrap }).setLngLat([r.target[1], r.target[0]]).addTo(map);
+  m.parkIndex = r.p.index;
+  markers.push(m);
   wrap.setAttribute('role', 'button'); // set after creation: the library puts its own generic label on markers
-  wrap.setAttribute('aria-label', `Парковка ${label}: ${title(r.p)}`);
+  wrap.setAttribute('aria-label', `${KIND_LABEL[r.p.kind] || 'Парковка'}: ${title(r.p)}` + (Number.isFinite(r.walk) ? `, ${r.mins} мин пешком` : ''));
+}
+
+function applySignFilter() {
+  if (!map || !map.getLayer('pk-sign')) return;
+  const big = markers.map((m) => m.parkIndex); // those already have a large sign
+  map.setFilter('pk-sign', ['all', parkingFilter(state.filters.showPrivate), ['!', ['in', ['get', 'i'], ['literal', big]]]]);
 }
 
 function drawMarkers() {
   if (!map) return;
   for (const m of markers) m.remove();
   markers = [];
-  if (state.route !== null && route) addMarker(route.entry, 'P', true);
-  else ranked.list.slice(0, 9).forEach((r, i) => addMarker(r, String(i + 1), selected === r.p.index));
+  if (state.route !== null && route) {
+    if (!route.entry.direct) addMarker(route.entry, true);
+  } else {
+    if (ranked.extra && state.picked !== null) addMarker(ranked.extra, selected === ranked.extra.p.index);
+    ranked.list.slice(0, 9).forEach((r) => addMarker(r, selected === r.p.index));
+  }
+  applySignFilter();
   drawSelection();
 }
 
 function drawSelection() {
   const src = map && map.getSource('sel');
   if (!src) return;
-  const p = selected >= 0 ? data.parks[selected] : null;
+  const p = Number.isInteger(selected) && selected >= 0 ? data.parks[selected] : null;
   if (!p) {
     src.setData({ type: 'FeatureCollection', features: [] });
     return;
@@ -496,38 +501,53 @@ function drawSelection() {
   src.setData({ type: 'FeatureCollection', features: [feat] });
 }
 
-function select(index, pan = true) {
-  selected = selected === index ? -1 : index;
-  render();
-  const pos = ranked.list.slice(0, 9).findIndex((r) => r.p.index === selected);
-  markers.forEach((m, i) => m.getElement().firstChild.classList.toggle('on', i === pos));
+let cardsBusyUntil = 0; // while the list scrolls because of us, its scroll events are not a choice by the viewer
+
+function select(index, pan = true, scroll = true) {
+  selected = index;
+  for (const li of el.results.children) li.classList.toggle('on', +li.dataset.i === index);
+  for (const m of markers) m.getElement().firstChild.classList.toggle('on', m.parkIndex === index);
   drawSelection();
-  if (selected >= 0) {
-    const row = el.results.querySelector(`.res[data-i="${selected}"]`);
-    if (row) row.scrollIntoView({ block: 'nearest', behavior: reduceMotion() ? 'auto' : 'smooth' });
-    if (!wide() && state.sheet === 'low') setSheet('half');
-    if (pan) {
-      const p = data.parks[selected];
-      const pts = [[p.lat, p.lon]];
-      if (state.dest) pts.push([state.dest.lat, state.dest.lon]);
-      fitTo(pts, 17);
-    }
+  const row = el.results.querySelector(`.res[data-i="${index}"]`);
+  if (row && scroll) {
+    cardsBusyUntil = Date.now() + 800;
+    row.scrollIntoView({ block: 'nearest', inline: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' });
+  }
+  if (state.sheet === 'low') setSheet('half');
+  if (pan && data.parks[index]) {
+    const p = data.parks[index];
+    const pts = [[p.lat, p.lon]];
+    if (state.dest) pts.push([state.dest.lat, state.dest.lon]);
+    fitTo(pts, 17);
   }
 }
 
-function pickParking(index) {
-  const p = data.parks[index];
-  if (!p) return;
-  state.picked = index;
-  ranked.extra = ranked.list.some((r) => r.p.index === index) ? null : entryFor(index);
-  if (!ranked.extra) state.picked = null;
-  selected = -1;
-  select(index, false);
-  if (!state.dest) {
-    el.head.hidden = true;
-    el.status.hidden = true;
+/** Swiping the cards: the one that stops at the front becomes the chosen one, and the map shows it. */
+function onCardsSettled() {
+  if (el.sheet.classList.contains('list') || Date.now() < cardsBusyUntil || state.route !== null) return;
+  const left = el.results.getBoundingClientRect().left + 16;
+  let best = null;
+  let bd = Infinity;
+  for (const li of el.results.children) {
+    const d = Math.abs(li.getBoundingClientRect().left - left);
+    if (d < bd) {
+      bd = d;
+      best = li;
+    }
   }
-  el.body.scrollTop = 0;
+  if (best && +best.dataset.i !== selected && el.results.scrollLeft > 8) select(+best.dataset.i, true, false);
+}
+
+/** A parking place tapped on the map: show it as the first card. */
+function pickParking(index) {
+  if (!data.parks[index]) return;
+  const listed = ranked.list.some((r) => r.p.index === index);
+  state.picked = listed ? null : index;
+  ranked.extra = listed ? null : entryFor(index);
+  selected = index;
+  render();
+  drawMarkers();
+  select(index, false);
 }
 
 // ---------------------------------------------------------------- the phone's Back button
@@ -550,19 +570,22 @@ function onBack() {
 }
 
 // ---------------------------------------------------------------- route
-const routeEntry = (index) => ranked.list.find((r) => r.p.index === index) || (ranked.extra && ranked.extra.p.index === index ? ranked.extra : entryFor(index));
+function routeEntry(index) {
+  if (index === DIRECT) return state.dest ? { direct: true, p: null, target: [state.dest.lat, state.dest.lon], walk: 0, mins: 0 } : null;
+  return ranked.list.find((r) => r.p.index === index) || (ranked.extra && ranked.extra.p.index === index ? ranked.extra : entryFor(index));
+}
 
 function openRoute(index) {
-  if (!data.parks[index]) return;
+  if (index !== DIRECT && !data.parks[index]) return;
   state.route = index;
-  selected = index;
+  selected = index === DIRECT ? -1 : index;
   stepsOpen = false;
   addBackStep();
   if (!state.origin) {
     if (geo.ok && !geo.denied) chooseOrigin('gps');
     else if (state.home) state.origin = { ...state.home, kind: 'home' };
   }
-  if (!wide() && state.sheet !== 'half') setSheet('half');
+  state.sheet = 'half';
   el.body.scrollTop = 0;
   updateRoute(true);
 }
@@ -590,7 +613,7 @@ function updateRoute(refit) {
   const at = { x: tx, y: ty };
   let walk = null;
   let drive = null;
-  if (state.dest) {
+  if (state.dest && !entry.direct) {
     // on foot one leaves the car park at the side nearest to the destination, not from the point the car drove to
     const [x, y] = toXY(state.dest.lat, state.dest.lon);
     walk = router.walk(entry.exit ? { x: entry.exit[0], y: entry.exit[1] } : at, { x, y });
@@ -626,7 +649,7 @@ function drawRoute() {
   if (walk && walk.length > 1) line(walk, 'w');
   src.setData({ type: 'FeatureCollection', features });
   // while a route is shown the dots of all the other parking places would only clutter it
-  for (const id of ['pk-dot', 'pk-badge', 'pk-letter']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', route ? 'none' : 'visible');
+  for (const id of ['pk-dot', 'pk-sign']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', route ? 'none' : 'visible');
   if (originMarker) originMarker.remove();
   originMarker = null;
   if (route && !nav.on && state.origin && state.origin.kind !== 'gps') {
@@ -661,16 +684,39 @@ function stepText(s) {
   return lead + (n || 'проезду');
 }
 
+/** The drive switches from "to the place itself" to the parking place nearest to it (also in the middle of guidance). */
+function toNearestParking() {
+  const best = ranked.list[0];
+  if (!best) {
+    toast('Рядом с этим местом парковок в данных нет');
+    return;
+  }
+  state.route = best.p.index;
+  selected = best.p.index;
+  if (nav.on) {
+    state.origin = herePlace('Моё место');
+    updateRoute(false);
+    nav.phase = 'drive';
+    document.body.classList.remove('direct');
+    setTrack();
+    speak('topark', 'Веду к ближайшей парковке');
+    navTick();
+  } else updateRoute(true);
+}
+
 function renderRoute() {
   const r = route;
+  const direct = !!r.entry.direct;
   const p = r.entry.p;
   const o = state.origin;
   const [la, lo] = r.entry.target;
-  el.routeTitle.textContent = title(p);
-  el.routeSub.innerHTML = subLine(p);
+  $('route-eyebrow').textContent = direct ? 'Маршрут до места' : 'Маршрут до парковки';
+  el.routeTitle.textContent = direct ? state.dest.label : title(p);
+  el.routeSub.innerHTML = direct ? escapeHtml(state.dest.sub || '') : subLine(p);
+  el.routeSub.hidden = !el.routeSub.innerHTML;
 
-  const walkM = Number.isFinite(r.entry.walk) ? r.entry.walk : r.walk ? r.walk.meters : NaN;
-  const walkMin = Number.isFinite(r.entry.walk) ? r.entry.mins : Number.isFinite(walkM) ? minutes(walkM) : 0;
+  const walkM = direct ? NaN : Number.isFinite(r.entry.walk) ? r.entry.walk : r.walk ? r.walk.meters : NaN;
+  const walkMin = direct ? 0 : Number.isFinite(r.entry.walk) ? r.entry.mins : Number.isFinite(walkM) ? minutes(walkM) : 0;
   const driveMin = r.drive ? Math.max(1, Math.round(r.drive.seconds / 60)) : 0;
   if (r.drive && state.dest && Number.isFinite(walkM)) el.routeTotal.innerHTML = `≈ <b>${driveMin + walkMin} мин</b> до места: ${driveMin} на машине и ${walkMin} пешком`;
   else if (r.drive) el.routeTotal.innerHTML = `≈ <b>${driveMin} мин</b> на машине`;
@@ -689,6 +735,7 @@ function renderRoute() {
     if (o.kind === 'point' || o.kind === 'address') note += ' · <button type="button" class="link" data-act="save-home">Сохранить как «Дом»</button>';
   }
 
+  const where = direct ? 'до места' : 'до парковки';
   let driveLeg;
   if (r.drive) {
     const all = r.drive.steps;
@@ -696,7 +743,7 @@ function renderRoute() {
     const rows = shown.map((s) => `<li><span class="arr">${ARROW[s.turn] || ARROW.s}</span><span>${escapeHtml(stepText(s))}</span><span class="m">${km(s.meters)}</span></li>`).join('');
     const more = all.length > 4
       ? `<li class="more"><button type="button" class="link" data-act="steps">${stepsOpen ? 'Свернуть' : 'Показать все повороты: ещё ' + (all.length - 4)}</button></li>` : '';
-    driveLeg = `<button type="button" class="leg" data-fit="drive"><span class="ic">${I.car}</span><span><b>≈ ${driveMin} мин</b><span>${km(r.drive.meters)} на машине до парковки</span></span></button><ol id="steps">${rows}${more}</ol>`;
+    driveLeg = `<button type="button" class="leg" data-fit="drive"><span class="ic">${I.car}</span><span><b>≈ ${driveMin} мин</b><span>${km(r.drive.meters)} на машине ${where}</span></span></button><ol id="steps">${rows}${more}</ol>`;
   } else if (o) {
     driveLeg = `<div class="leg none"><span class="ic">${I.car}</span><span><b>От этой точки путь на машине не строится</b><span>Попробуй точку на соседней улице</span></span></div>`;
   } else {
@@ -705,11 +752,27 @@ function renderRoute() {
   const walkLeg = state.dest && Number.isFinite(walkM)
     ? `<button type="button" class="leg walk" data-fit="walk"><span class="ic">${I.walk}</span><span><b>${walkMin} мин</b><span>${km(walkM)} пешком до места: ${escapeHtml(state.dest.label)}</span></span></button>` : '';
 
+  // the other way to go: the nearest parking place instead of the door, or the door instead of the parking place
+  const best = ranked.list[0];
+  let other = '';
+  if (direct && best) {
+    other = `<button type="button" class="leg swap" data-act="to-parking">${signSvg(signKind(best.p), feeKind(best.p), 46)}<span><b>К ближайшей парковке</b><span>${escapeHtml(title(best.p))} · ${best.mins} мин пешком до места</span></span></button>`;
+  } else if (!direct && state.dest) other = '<p class="swap-line"><button type="button" class="link" data-act="to-dest">Ехать прямо к месту, без парковки</button></p>';
+
+  const notes = [];
+  if (!direct) {
+    if (r.entry.approx) notes.push('время пешком примерное');
+    if (p.access === 'u') notes.push('доступ в карте не указан');
+    if (p.kind === 'street' && p.isLine) notes.push('парковка вдоль всей улицы');
+    if (p.capEstimated) notes.push('число мест оценено по площади');
+    if (p.info) notes.push('из карты: ' + p.info);
+  }
   const goBtn = geo.ok
-    ? `<button type="button" class="btn go-nav" data-act="go">${I.go}Поехали</button><p class="fine go-note">Поведу от твоего места по GPS: повороты, перестроение, пешая часть от парковки.</p>` : '';
-  el.routeView.innerHTML = `${goBtn}<p class="eyebrow">Откуда едем</p><div class="chips" id="from-chips">${chips}</div><p id="from-note">${note}</p>${driveLeg}${walkLeg}` +
+    ? `<button type="button" class="btn go-nav" data-act="go">${I.go}Поехали</button><p class="fine go-note">Поведу от твоего места по GPS: повороты, перестроение${direct ? '' : ', пешая часть от парковки'}.</p>` : '';
+  el.routeView.innerHTML = `${goBtn}<p class="eyebrow">Откуда едем</p><div class="chips" id="from-chips">${chips}</div><p id="from-note">${note}</p>${driveLeg}${walkLeg}${other}` +
+    (notes.length ? `<p class="fine">${escapeHtml(notes.join(' · '))}</p>` : '') +
     `<div class="apps"><a class="go" href="${NAV[state.nav].url(f6(la), f6(lo))}" target="_blank" rel="noopener">${I.ext}Навигатор: ${NAV[state.nav].name}</a>` +
-    `<button type="button" class="copy" data-c="${f6(la)}, ${f6(lo)}">Координаты парковки</button></div>` +
+    `<button type="button" class="copy" data-c="${f6(la)}, ${f6(lo)}">${direct ? 'Координаты места' : 'Координаты парковки'}</button></div>` +
     '<p class="fine">Путь построен по карте улиц: одностороннее движение и закрытые проезды учтены, пробки и запреты поворотов нет. Время примерное.</p>';
 }
 
@@ -830,15 +893,36 @@ function onGeoError(err) {
 }
 
 // ---------------------------------------------------------------- guidance along the route
-function speak(text) {
-  if (!nav.voice || !('speechSynthesis' in window)) return;
+const clips = new Map();
+function speak(key, text) {
+  if (!nav.voice) return;
+  const phone = () => {
+    if (!('speechSynthesis' in window)) return;
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'ru-RU';
+      u.rate = 1.05;
+      speechSynthesis.cancel();
+      speechSynthesis.speak(u);
+    } catch (e) { /* no voice on this device: the banner still shows everything */ }
+  };
+  if (nav.voiceName === 'system') return phone();
   try {
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'ru-RU';
-    u.rate = 1.05;
-    speechSynthesis.cancel();
-    speechSynthesis.speak(u);
-  } catch (e) { /* no voice on this device: the banner still shows everything */ }
+    const url = `voice/${nav.voiceName}/${key}.mp3`;
+    let a = clips.get(url);
+    if (!a) {
+      a = new Audio(url);
+      clips.set(url, a);
+    }
+    for (const other of clips.values()) if (other !== a) other.pause();
+    a.currentTime = 0;
+    a.play().catch(phone);
+  } catch (e) { phone(); }
+  return undefined;
+}
+function hush() {
+  for (const a of clips.values()) a.pause();
+  try { speechSynthesis.cancel(); } catch (e) { /* no voice */ }
 }
 async function holdScreen(on) {
   try {
@@ -854,7 +938,7 @@ async function holdScreen(on) {
 function startNav() {
   if (!geo.ok || state.route === null) return;
   addBackStep();
-  speak('Поехали'); // also lets the browser use the voice later without another tap
+  speak('go', 'Поехали'); // also lets the browser play the voice later without another tap
   startGps();
   if (geo.pos) beginNav();
   else {
@@ -875,6 +959,7 @@ function beginNav() {
   }
   nav.on = true;
   nav.phase = 'drive';
+  document.body.classList.toggle('direct', !!route.entry.direct);
   geo.follow = true;
   el.locate.setAttribute('aria-pressed', 'true');
   document.body.classList.add('nav');
@@ -902,9 +987,9 @@ function stopNav(message) {
   nav.track = null;
   geo.follow = false;
   el.locate.setAttribute('aria-pressed', 'false');
-  document.body.classList.remove('nav');
+  document.body.classList.remove('nav', 'direct');
   holdScreen(false);
-  try { speechSynthesis.cancel(); } catch (e) { /* no voice */ }
+  hush();
   setSheet(state.sheet);
   if (map) map.easeTo({ bearing: 0, duration: reduceMotion() ? 0 : 400 });
   if (state.route !== null) updateRoute(false);
@@ -916,16 +1001,16 @@ function arrive() {
   const p = geo.pos;
   const d = state.dest;
   const [dx, dy] = d ? toXY(d.lat, d.lon) : [p.x, p.y];
-  if (!d || Math.hypot(p.x - dx, p.y - dy) < 30) {
-    speak('Ты на месте');
-    stopNav('Ты на месте');
+  if (route.entry.direct || !d || Math.hypot(p.x - dx, p.y - dy) < 30) {
+    speak('arrived', 'Ты на месте');
+    stopNav('Ты на месте' + (d ? ': ' + d.label : ''));
     return;
   }
   nav.phase = 'walk';
   route.drive = null;
   route.walk = router.walk({ x: p.x, y: p.y }, { x: dx, y: dy });
   setTrack();
-  speak('Ты у парковки. Дальше пешком');
+  speak('parked', 'Ты у парковки. Дальше пешком');
   if (map) map.easeTo({ bearing: 0, duration: reduceMotion() ? 0 : 400 });
   navTick();
 }
@@ -941,7 +1026,7 @@ function navTick() {
   } else if (state.dest) {
     const [dx, dy] = toXY(state.dest.lat, state.dest.lon);
     if (Math.hypot(p.x - dx, p.y - dy) < 25) {
-      speak('Ты на месте');
+      speak('arrived', 'Ты на месте');
       return stopNav('Ты на месте: ' + state.dest.label);
     }
   }
@@ -971,7 +1056,7 @@ function reroute() {
     const fresh = router.drive(here, { x: tx, y: ty });
     if (fresh) {
       route.drive = fresh;
-      speak('Маршрут перестроен');
+      speak('reroute', 'Маршрут перестроен');
     }
   } else if (state.dest) {
     const [dx, dy] = toXY(state.dest.lat, state.dest.lon);
@@ -1005,21 +1090,22 @@ function navRender() {
         const near = `${i + 1}:near`;
         if (d <= 60 && !nav.said.has(near)) {
           nav.said.add(near).add(far);
-          speak(next.turn === 'u' ? 'Развернись' : 'Поверни ' + phrase);
+          speak('near-' + next.turn, next.turn === 'u' ? 'Развернись' : 'Поверни ' + phrase);
         } else if (d <= 320 && d > 120 && !nav.said.has(far)) {
           nav.said.add(far);
-          speak(`Через ${Math.round(d / 50) * 50} метров ${next.turn === 'u' ? 'разворот' : phrase}`);
+          const round = Math.min(300, Math.max(100, Math.round(d / 50) * 50));
+          speak(`far-${round}-${next.turn}`, `Через ${round} метров ${next.turn === 'u' ? 'разворот' : phrase}`);
         }
       }
     } else {
-      ic.innerHTML = '<span class="sign">P</span>';
+      ic.innerHTML = route.entry.direct ? svg('<path d="M12 21s7-6.2 7-11.500A7 7 0 0 0 5 9.500C5 14.800 12 21 12 21z"/><circle cx="12" cy="9.500" r="2.400"/>', 46, 2.2) : '<span class="sign">P</span>';
       dist.textContent = km(left);
-      text.textContent = 'до парковки: ' + title(route.entry.p);
+      text.textContent = route.entry.direct ? 'до места: ' + state.dest.label : 'до парковки: ' + title(route.entry.p);
     }
     const secs = route.drive && t && t.total ? (route.drive.seconds * left) / t.total : 0;
     const when = new Date(Date.now() + secs * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
     $('nav-eta').textContent = `≈ ${Math.max(1, Math.round(secs / 60))} мин`;
-    $('nav-left').textContent = `${km(left)} · на парковке в ${when}`;
+    $('nav-left').textContent = `${km(left)} · ${route.entry.direct ? 'на месте' : 'на парковке'} в ${when}`;
   } else {
     ic.innerHTML = I.walk;
     dist.textContent = km(left);
@@ -1043,20 +1129,31 @@ function navCamera() {
 // Three resting heights; the sheet follows the finger between them.
 function sheetPx(s) {
   const h = el.app.clientHeight;
-  if (s === 'low') return Math.max(96, el.grip.offsetHeight);
-  if (s === 'full') return Math.max(240, h - 76);
-  return Math.round(h * 0.5);
+  const routing = state.route !== null && !!route;
+  if (s === 'low') return Math.max(72, el.grip.offsetHeight);
+  if (s === 'full') return Math.max(240, h - (wide() ? 110 : 76));
+  if (routing) return wide() ? Math.min(h - 120, 640) : Math.round(h * 0.5);
+  // the list: just tall enough for one row of cards
+  return Math.min(Math.round(h * 0.6), el.grip.offsetHeight + el.listView.offsetHeight + 14);
 }
 function setSheet(s) {
   state.sheet = s;
-  el.app.style.setProperty('--sheet-h', sheetPx(s) + 'px');
+  const routing = state.route !== null && !!route;
+  el.sheet.classList.toggle('list', s === 'full' && !routing); // fully open, the cards become an ordinary list
+  el.app.style.setProperty('--sheet-h', (el.sheet.hidden ? 0 : sheetPx(s)) + 'px');
+}
+/** The sheet is there only when it has something to show: results, a picked parking place or a route. */
+function syncSheet() {
+  const routing = state.route !== null && !!route;
+  const has = routing || !!state.dest || (!!ranked.extra && state.picked !== null);
+  el.sheet.hidden = !!data && (!has || !!pickTarget);
+  setSheet(state.sheet);
 }
 function wireSheet() {
   const order = ['low', 'half', 'full'];
   const cycle = () => setSheet(order[(order.indexOf(state.sheet) + 1) % order.length]);
   let drag = null;
   el.grip.addEventListener('pointerdown', (e) => {
-    if (wide()) return;
     const b = e.target.closest('button, a');
     if (b && b !== el.handle) return;
     drag = { y: e.clientY, h: el.sheet.offsetHeight, moved: false, onHandle: b === el.handle, lastY: e.clientY, lastT: performance.now(), v: 0 };
@@ -1278,10 +1375,10 @@ function pickMode(target) {
   el.cross.hidden = !on;
   el.pickbar.hidden = !on;
   el.pick.setAttribute('aria-pressed', String(target === 'dest'));
-  el.sheet.hidden = on && !wide();
   el.pickText.textContent = target === 'origin' ? 'Поставь перекрестие туда, откуда поедешь' : 'Подвинь карту, чтобы перекрестие встало на нужное место';
   el.pickOk.textContent = target === 'origin' ? 'Еду отсюда' : 'Искать здесь';
   if (on) el.sug.hidden = true;
+  syncSheet();
 }
 
 function copyCoords(btn) {
@@ -1310,6 +1407,8 @@ function wireControls() {
     if (fit) return fitRoute(fit.dataset.fit);
     const act = e.target.closest('[data-act]');
     if (act && act.dataset.act === 'go') return startNav();
+    if (act && act.dataset.act === 'to-parking') return toNearestParking();
+    if (act && act.dataset.act === 'to-dest') return openRoute(DIRECT);
     if (act && act.dataset.act === 'steps') {
       stepsOpen = !stepsOpen;
       renderRoute();
@@ -1324,6 +1423,28 @@ function wireControls() {
     return undefined;
   });
   $('route-back').addEventListener('click', closeRoute);
+  $('go-direct').addEventListener('click', () => openRoute(DIRECT));
+  $('nav-park').addEventListener('click', toNearestParking);
+  let settle = 0;
+  el.results.addEventListener('scroll', () => {
+    clearTimeout(settle);
+    settle = setTimeout(onCardsSettled, 140);
+  }, { passive: true });
+  for (const e of document.querySelectorAll('[data-sig]')) {
+    const [kind, fee] = e.dataset.sig.split(':');
+    e.innerHTML = signSvg(kind, fee, +e.dataset.size || 20);
+  }
+  $('voice-opts').addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    nav.voiceName = e.target.value;
+    saveStore();
+  });
+  $('voice-test').addEventListener('click', () => {
+    const was = nav.voice;
+    nav.voice = true;
+    speak('far-200-l', 'Через 200 метров налево');
+    nav.voice = was;
+  });
   el.chips.addEventListener('click', (e) => {
     const c = e.target.closest('.chip');
     if (!c) return;
@@ -1371,7 +1492,7 @@ function wireControls() {
   syncVoice();
   voiceBtn.addEventListener('click', () => {
     nav.voice = !nav.voice;
-    if (!nav.voice) { try { speechSynthesis.cancel(); } catch (e) { /* no voice */ } }
+    if (!nav.voice) hush();
     saveStore();
     syncVoice();
   });
@@ -1416,6 +1537,9 @@ function syncSettings() {
   const r = $('nav-' + state.nav);
   if (r) r.checked = true;
   $('opt-private').checked = state.filters.showPrivate;
+  const v = document.querySelector(`#voice-opts input[value="${nav.voiceName}"]`);
+  if (v) v.checked = true;
+  $('voice-box').hidden = !geo.ok;
   el.homeLine.innerHTML = state.home
     ? `${escapeHtml(state.home.label)} · <button type="button" class="link" data-act="home-clear">Убрать</button>`
     : 'Пока не задан. Открой маршрут до любой парковки, укажи, откуда едешь («На карте» или «Адрес»), и нажми «Сохранить как Дом»: дальше маршруты будут строиться от него сами.';
@@ -1440,7 +1564,7 @@ async function start(saved) {
     if (Array.isArray(saved.recent) && !state.recent.length) state.recent = saved.recent;
     if (isPlace(saved.home)) state.home = saved.home;
     if (isPlace(saved.origin)) state.origin = saved.origin;
-    if (Number.isInteger(saved.route)) state.route = saved.route;
+    if (Number.isInteger(saved.route) || saved.route === DIRECT) state.route = saved.route;
   }
   window.claude?.hot?.snapshot?.(() => ({
     q: state.q, dest: state.dest, filters: state.filters, nav: state.nav, sheet: state.sheet, recent: state.recent, home: state.home,
@@ -1455,6 +1579,7 @@ async function start(saved) {
   syncClear();
   geo.ok = await geoAvailable();
   el.locate.hidden = !geo.ok;
+  syncSettings();
 
   if (window.PARKING_APP && 'serviceWorker' in navigator) {
     const had = !!navigator.serviceWorker.controller;
@@ -1489,11 +1614,8 @@ async function start(saved) {
 
   const reopen = state.route;
   if (state.dest) setDestination(state.dest, { silent: true });
-  else {
-    const ex = search.query('Trg slobode', null, 1)[0];
-    if (ex) setDestination({ lat: ex.lat, lon: ex.lon, label: ex.title, sub: ex.sub, example: true });
-  }
-  if (reopen !== null && data.parks[reopen]) openRoute(reopen);
+  else render();
+  if (state.dest && reopen !== null && (reopen === DIRECT || data.parks[reopen])) openRoute(reopen);
 }
 
 if (window.claude?.hot?.ready) window.claude.hot.ready(start);
