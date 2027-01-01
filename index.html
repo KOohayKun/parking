@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Парковки Нови-Сада</title>
+<meta name="description" content="Ближайшая парковка к любому месту в Нови-Саде, включая места вдоль улиц, и путь до неё: на машине и пешком.">
+<link href="fonts/fonts.css" rel="stylesheet">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#eef0ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#10141b" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Парковки">
+<link rel="icon" href="icons/favicon-48.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link href="vendor/maplibre-gl.css" rel="stylesheet">
+<style>
+/* Layout: the map fills the screen; search floats on top, results sit in a sheet (bottom on phones, left column on wide screens).
+   Look: road signs — a blue "P" sign as the mark, walking minutes set large in a condensed face on a plate coloured by the kind
+   of parking, and small signs on posts as map markers. */
+:root {
+  --bg: #eef0ec; --panel: #ffffff; --ink: #0f1826; --muted: #5a6677; --line: #dfe4ea; --soft: #f2f4f7;
+  --accent: #1652d9; --accent-ink: #ffffff; --street: #f08c00; --street-ink: #2a1a00; --lot: #2563eb; --garage: #6d3fd9;
+  --free: #17804a; --dest: #e11d48; --shadow: 0 8px 28px rgba(15, 24, 38, .16), 0 1px 3px rgba(15, 24, 38, .12);
+  --body: "Sofia Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --display: "Sofia Sans Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
+  --sheet-h: 50%;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #10141b; --panel: #171c26; --ink: #eef2f7; --muted: #9aa6b6; --line: #2a3140; --soft: #1f2632;
+    --accent: #6b9bff; --accent-ink: #0b1220; --street: #ffa630; --street-ink: #241500; --lot: #5b93ff; --garage: #a98bff;
+    --free: #4ecb82; --dest: #ff5c7a; --shadow: 0 8px 28px rgba(0, 0, 0, .5), 0 1px 3px rgba(0, 0, 0, .4);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #10141b; --panel: #171c26; --ink: #eef2f7; --muted: #9aa6b6; --line: #2a3140; --soft: #1f2632;
+  --accent: #6b9bff; --accent-ink: #0b1220; --street: #ffa630; --street-ink: #241500; --lot: #5b93ff; --garage: #a98bff;
+  --free: #4ecb82; --dest: #ff5c7a; --shadow: 0 8px 28px rgba(0, 0, 0, .5), 0 1px 3px rgba(0, 0, 0, .4);
+  color-scheme: dark;
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 400 15px/1.35 var(--body); overflow: hidden; overscroll-behavior: none; -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+.k-street { --k: var(--street); --k-ink: var(--street-ink); }
+.k-lot { --k: var(--lot); --k-ink: #fff; }
+.k-garage { --k: var(--garage); --k-ink: #fff; }
+.eyebrow { margin: 0; font: 600 11px/1.2 var(--display); letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+.btn { border: 0; border-radius: 12px; padding: 10px 14px; background: var(--accent); color: var(--accent-ink); font-weight: 700; white-space: nowrap; text-decoration: none;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.btn.ghost { background: var(--soft); color: var(--ink); font-weight: 500; }
+.icon-btn { flex: none; width: 40px; height: 40px; border: 0; border-radius: 12px; background: transparent; color: var(--muted); display: grid; place-items: center; }
+.icon-btn:hover { background: var(--soft); color: var(--ink); }
+.chip { flex: none; border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 7px 12px; font-size: 14px; display: inline-flex; align-items: center; gap: 6px;
+  white-space: nowrap; scroll-snap-align: start; }
+.chip[aria-pressed="true"] { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.chip i { width: 9px; height: 9px; border-radius: 3px; display: inline-block; background: var(--k); }
+.chip svg { flex: none; }
+</style>
+</head>
+<body>
+<div id="app">
+
+<style>
+#app { position: relative; height: 100%; overflow: hidden; }
+#map { position: absolute; inset: 0; background: var(--bg); -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.maplibregl-canvas { outline: none; }
+#map-note { position: absolute; z-index: 2; left: 50%; top: 84px; transform: translateX(-50%); width: min(340px, calc(100% - 32px)); margin: 0; padding: 10px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); font-size: 13.5px; color: var(--muted); text-align: center; }
+#attr { position: absolute; left: 8px; bottom: calc(var(--sheet-h) + 6px); z-index: 2; font-size: 11px; color: var(--muted); text-decoration: none;
+  background: color-mix(in srgb, var(--panel) 78%, transparent); padding: 1px 6px; border-radius: 6px; }
+/* map markers: a sign on a post; the element the map positions is the wrapper, so the sign itself is free to scale */
+.mkw { cursor: pointer; }
+.mk { position: relative; min-width: 27px; height: 27px; padding: 0 6px; border-radius: 8px; display: grid; place-items: center; font: 800 15px/1 var(--display);
+  color: var(--k-ink); background: var(--k); box-shadow: 0 0 0 2px var(--panel), 0 2px 6px rgba(0, 0, 0, .35); transition: transform .15s ease; transform-origin: 50% 130%; }
+.mk::after { content: ""; position: absolute; left: 50%; top: calc(100% + 2px); width: 2px; height: 7px; margin-left: -1px; background: var(--ink); border-radius: 1px; }
+.mk.on { transform: scale(1.22); box-shadow: 0 0 0 2px var(--panel), 0 0 0 4.5px var(--ink), 0 3px 8px rgba(0, 0, 0, .4); }
+.pin { width: 30px; height: 40px; color: var(--dest); filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .35)); }
+.omk { width: 22px; height: 22px; border-radius: 50%; background: var(--ink); border: 3px solid var(--panel); box-shadow: 0 1px 5px rgba(0, 0, 0, .45); display: grid; place-items: center; }
+.omk::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--panel); }
+.gps { position: relative; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 1px 5px rgba(0, 0, 0, .45); }
+.gps i { display: none; position: absolute; left: 50%; bottom: calc(100% + 3px); margin-left: -8px; border: 8px solid transparent; border-top-width: 0; border-bottom: 13px solid var(--accent);
+  filter: drop-shadow(0 0 1.5px #fff); }
+.gps.dir i { display: block; }
+</style>
+<div id="map" role="application" aria-label="Карта парковок Нови-Сада"></div>
+<p id="map-note" hidden>Карта не загрузилась: браузер не смог получить библиотеку карт или не поддерживает WebGL. Список парковок и расчёт маршрута работают.</p>
+<a id="attr" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a>
+
+<style>
+#top { position: absolute; z-index: 6; top: max(10px, env(safe-area-inset-top)); left: 10px; right: 10px; margin: 0; }
+.searchbox { display: flex; align-items: center; gap: 4px; height: 54px; padding: 0 6px 0 10px; background: var(--panel); border-radius: 17px; box-shadow: var(--shadow); border: 1px solid var(--line); }
+.sign { flex: none; width: 32px; height: 32px; margin-right: 6px; border-radius: 8px; background: var(--lot); color: #fff; display: grid; place-items: center; font: 800 21px/1 var(--display);
+  box-shadow: inset 0 0 0 1.5px var(--lot), inset 0 0 0 3px rgba(255, 255, 255, .85); }
+#top.from-mode .sign { background: var(--ink); color: var(--panel); box-shadow: none; font-size: 0; }
+#top.from-mode .sign::after { content: "A"; font-size: 19px; }
+#q { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; outline: none; font-size: 16.5px; }
+#q::placeholder { color: var(--muted); }
+#q::-webkit-search-cancel-button { display: none; }
+#sug { list-style: none; margin: 6px 0 0; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); max-height: 336px; overflow-y: auto; }
+#sug li { display: grid; grid-template-columns: 32px 1fr; align-items: center; gap: 10px; padding: 9px 8px; border-radius: 11px; cursor: pointer; }
+#sug li[aria-selected="true"], #sug li:hover { background: var(--soft); }
+#sug li.note { cursor: default; color: var(--muted); grid-template-columns: 1fr; }
+#sug li.head { cursor: default; grid-template-columns: 1fr; padding: 6px 8px 2px; font: 600 11px/1 var(--display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+#sug li.head:hover { background: none; }
+.sug-ic { width: 32px; height: 32px; border-radius: 10px; background: var(--soft); color: var(--muted); display: grid; place-items: center; }
+.sug-t { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.sug-s { display: block; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+</style>
+<form id="top" role="search" autocomplete="off">
+  <label class="sr" for="q">Адрес или место в Нови-Саде</label>
+  <div class="searchbox">
+    <span class="sign" aria-hidden="true">P</span>
+    <input id="q" type="search" placeholder="Куда едем? Адрес или место" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-controls="sug" aria-autocomplete="list">
+    <button type="button" class="icon-btn" id="q-clear" aria-label="Очистить поиск" hidden>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+    </button>
+    <button type="button" class="icon-btn" id="about-open" aria-label="О данных и настройки">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path><circle cx="16" cy="7" r="2"></circle><circle cx="8" cy="17" r="2"></circle></svg>
+    </button>
+  </div>
+  <ul id="sug" role="listbox" aria-label="Подсказки" hidden></ul>
+</form>
+
+<style>
+#tools { position: absolute; z-index: 3; right: 10px; top: calc(max(10px, env(safe-area-inset-top)) + 64px); display: grid; gap: 8px; }
+.tool { width: 46px; height: 46px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); box-shadow: var(--shadow); color: var(--ink); display: grid; place-items: center; font: 600 22px/1 var(--display); }
+.tool[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.zoom { display: none; }
+#cross { position: absolute; z-index: 3; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; pointer-events: none; color: var(--dest); }
+#pickbar { position: absolute; z-index: 7; left: 10px; right: 10px; bottom: calc(14px + env(safe-area-inset-bottom)); display: flex; gap: 8px; align-items: center; padding: 10px 10px 10px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
+#pickbar p { margin: 0; flex: 1; font-size: 14px; }
+#toast { position: absolute; z-index: 8; left: 50%; bottom: calc(var(--sheet-h) + 14px); transform: translateX(-50%); max-width: calc(100% - 32px); padding: 9px 15px; border-radius: 999px;
+  background: var(--ink); color: var(--panel); font-size: 14px; box-shadow: var(--shadow); text-align: center; }
+</style>
+<div id="tools">
+  <button class="tool" id="locate" type="button" aria-label="Показать, где я" title="Показать, где я" hidden>
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 4L4 11l6.5 2.5L13 20z"></path></svg>
+  </button>
+  <button class="tool" id="pick" type="button" aria-pressed="false" aria-label="Указать место на карте" title="Указать место на карте">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="6"></circle><path d="M12 2v4M12 18v4M2 12h4M18 12h4"></path></svg>
+  </button>
+  <button class="tool zoom" id="zin" type="button" aria-label="Приблизить">+</button>
+  <button class="tool zoom" id="zout" type="button" aria-label="Отдалить">−</button>
+</div>
+<div id="cross" hidden>
+  <svg width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><circle cx="22" cy="22" r="9"></circle><path d="M22 4v9M22 31v9M4 22h9M31 22h9"></path></svg>
+</div>
+<div id="pickbar" hidden>
+  <p id="pick-text">Подвинь карту, чтобы перекрестие встало на нужное место</p>
+  <button class="btn ghost" id="pick-cancel" type="button">Отмена</button>
+  <button class="btn" id="pick-ok" type="button">Искать здесь</button>
+</div>
+<div id="toast" role="status" hidden></div>
+
+<style>
+/* guidance while driving: a blue direction sign on top, time and distance below */
+#nav-top, #nav-bar { display: none; }
+body.nav #top, body.nav #sheet, body.nav #pick { display: none; }
+body.nav #tools { top: calc(max(10px, env(safe-area-inset-top)) + 112px); }
+body.nav #nav-top { position: absolute; z-index: 6; top: max(10px, env(safe-area-inset-top)); left: 10px; right: 10px; display: grid; grid-template-columns: 58px 1fr; gap: 12px; align-items: center;
+  min-height: 92px; padding: 12px 16px 12px 12px; border-radius: 20px; background: #1652d9; color: #fff; box-shadow: inset 0 0 0 2px #1652d9, inset 0 0 0 4px rgba(255, 255, 255, .9), var(--shadow); }
+#nav-ic { width: 58px; height: 58px; display: grid; place-items: center; }
+#nav-ic .sign { margin: 0; width: 44px; height: 44px; font-size: 28px; background: #fff; color: #1652d9; box-shadow: none; }
+#nav-ic svg { width: 46px; height: 46px; }
+#nav-dist { display: block; font: 800 34px/1 var(--display); font-variant-numeric: tabular-nums; }
+#nav-text { display: block; margin-top: 3px; font-size: 16px; font-weight: 500; overflow-wrap: anywhere; }
+body.nav #nav-bar { position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center;
+  padding: 14px 16px calc(14px + env(safe-area-inset-bottom)); background: var(--panel); border-radius: 22px 22px 0 0; border-top: 1px solid var(--line); box-shadow: 0 -6px 28px rgba(15, 24, 38, .14); }
+#nav-eta { display: block; font: 800 28px/1 var(--display); font-variant-numeric: tabular-nums; }
+#nav-left { display: block; margin-top: 4px; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+#nav-voice { box-shadow: none; }
+#nav-voice[aria-pressed="false"] { color: var(--muted); }
+#nav-stop { height: 46px; padding: 0 20px; border-radius: 14px; background: var(--dest); color: #fff; font-size: 16px; }
+.tool[aria-pressed="false"]#locate { color: var(--muted); }
+.btn.go-nav { width: 100%; height: 54px; margin: 2px 0 0; border-radius: 16px; font-size: 18px; }
+.go-note { margin: 6px 2px 12px; }
+@media (min-width: 900px) {
+  body.nav #nav-top { left: 16px; right: auto; width: 400px; top: 16px; }
+  body.nav #nav-bar { left: 16px; right: auto; width: 400px; bottom: 16px; border-radius: 18px; border: 1px solid var(--line); }
+  body.nav #tools { top: 16px; }
+}
+</style>
+<div id="nav-top" role="status" aria-live="polite"><span id="nav-ic"></span><div><b id="nav-dist"></b><span id="nav-text"></span></div></div>
+<div id="nav-bar">
+  <div><b id="nav-eta"></b><span id="nav-left"></span></div>
+  <button class="tool" id="nav-voice" type="button" aria-pressed="true" aria-label="Голосовые подсказки"></button>
+  <button class="btn" id="nav-stop" type="button">Стоп</button>
+</div>
+
+<style>
+#sheet { position: absolute; z-index: 4; left: 0; right: 0; bottom: 0; height: var(--sheet-h); max-height: calc(100% - 70px); display: flex; flex-direction: column; background: var(--panel);
+  border-radius: 22px 22px 0 0; box-shadow: 0 -6px 28px rgba(15, 24, 38, .14); border-top: 1px solid var(--line); transition: height .26s cubic-bezier(.2, .8, .2, 1); }
+#sheet.dragging { transition: none; }
+#grip { flex: none; padding: 0 16px 10px; touch-action: none; cursor: grab; -webkit-user-select: none; user-select: none; }
+#handle { display: grid; place-items: center; width: 100%; height: 24px; border: 0; background: transparent; padding: 0; cursor: inherit; }
+#handle span { width: 44px; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--muted) 38%, var(--panel)); }
+#status { padding: 4px 0 8px; color: var(--muted); }
+#status .bar { display: block; height: 5px; margin-top: 10px; border-radius: 3px; background: var(--soft); overflow: hidden; }
+#status .bar i { display: block; height: 100%; width: 8%; border-radius: 3px; background: var(--lot); transition: width .25s ease; }
+#status .btn { margin-top: 10px; }
+#dest-title, #route-title { margin: 2px 0 0; font: 800 24px/1.08 var(--display); letter-spacing: .005em; text-wrap: balance; overflow-wrap: anywhere; }
+#dest-sub, #route-sub { margin: 3px 0 0; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
+#summary { margin: 2px 0 0; font-size: 13.5px; color: var(--muted); }
+#summary b { font-weight: 700; color: var(--ink); }
+#route-head { display: grid; grid-template-columns: 40px 1fr; gap: 6px; align-items: start; }
+#route-back { margin: 2px 0 0 -8px; color: var(--ink); }
+#route-total { margin: 6px 0 0; font-size: 14.5px; }
+#route-total b { font-weight: 700; }
+#sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px calc(16px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+.chips { display: flex; gap: 6px; margin: 2px -16px 6px; padding: 2px 16px; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding: 0 16px; }
+.chips::-webkit-scrollbar { display: none; }
+
+#results { list-style: none; margin: 4px 0 0; padding: 0; }
+.res { display: grid; grid-template-columns: 1fr auto; column-gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.res:first-child, .res.hero + .res { border-top: 0; }
+.res-main { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: center; text-align: left; border: 0; background: transparent; padding: 0; min-width: 0; border-radius: 12px; }
+.plate { width: 52px; height: 52px; border-radius: 12px; display: grid; place-content: center; justify-items: center; color: var(--k-ink); background: var(--k);
+  box-shadow: inset 0 0 0 1.5px var(--k), inset 0 0 0 3.5px color-mix(in srgb, var(--k-ink) 55%, transparent); }
+.plate b { font: 800 26px/0.9 var(--display); font-variant-numeric: tabular-nums; }
+.plate i { font: 600 10.5px/1 var(--display); font-style: normal; letter-spacing: .06em; text-transform: uppercase; margin-top: 2px; }
+.res-text { min-width: 0; }
+.res-title { display: block; font-weight: 700; font-size: 16px; overflow-wrap: anywhere; }
+.res-sub { display: block; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+.res-sub .free { color: var(--free); font-weight: 700; }
+.res-sub .warn { color: var(--ink); font-weight: 700; }
+.tag { display: block; margin-bottom: 2px; font: 800 11px/1 var(--display); letter-spacing: .09em; text-transform: uppercase; color: color-mix(in srgb, var(--k) 62%, var(--ink)); }
+.picked-tag { display: block; margin-bottom: 2px; font: 600 11px/1 var(--display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.go-btn { width: 46px; height: 46px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--ink); display: grid; place-items: center; }
+.go-btn:hover { background: var(--soft); }
+.res.on { background: var(--soft); margin: 0 -10px; padding: 10px; border-radius: 16px; border-top-color: transparent; }
+.res.on + .res { border-top-color: transparent; }
+.res.hero { grid-template-columns: 1fr; margin: 2px 0 8px; padding: 12px; border-radius: 18px; border: 1.5px solid color-mix(in srgb, var(--k) 42%, var(--line)); background: color-mix(in srgb, var(--k) 7%, var(--panel)); }
+.res.hero.on { margin: 2px 0 8px; padding: 12px; border-color: var(--ink); }
+.res.hero .plate { width: 64px; height: 64px; border-radius: 14px; }
+.res.hero .plate b { font-size: 34px; }
+.res.hero .res-title { font-size: 17.5px; }
+.res-actions { display: flex; gap: 8px; margin-top: 12px; }
+.btn.route { flex: 1; height: 50px; border-radius: 14px; background: var(--ink); color: var(--panel); font-size: 16px; }
+.res-more { grid-column: 1 / -1; margin-top: 10px; display: grid; gap: 8px; }
+.res-more p { margin: 0; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+.apps { display: flex; flex-wrap: wrap; gap: 6px; }
+.apps a, .apps button { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 11px; padding: 9px 12px; font-size: 14px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+#empty { margin: 14px 2px; color: var(--muted); }
+#hint, .fine { margin: 14px 2px 0; font-size: 12.5px; color: var(--muted); }
+
+#route-view .eyebrow { margin-top: 2px; }
+#route-view .chips { margin-top: 6px; }
+#from-note { margin: 0 0 2px; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+.link { border: 0; background: none; padding: 0; color: var(--accent); font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.leg { display: grid; grid-template-columns: 46px 1fr; gap: 12px; align-items: center; width: 100%; margin-top: 10px; padding: 12px; text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 16px; }
+.leg .ic { width: 46px; height: 46px; border-radius: 13px; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); }
+.leg.walk .ic { background: var(--soft); color: var(--ink); }
+.leg b { display: block; color: var(--ink); font: 800 24px/1.05 var(--display); font-variant-numeric: tabular-nums; }
+.leg span { display: block; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+.leg.none { border-style: dashed; }
+.leg.none .ic { background: var(--soft); color: var(--muted); }
+.leg.none b { font: 700 15px/1.25 var(--body); }
+#steps { list-style: none; margin: 0 0 0 34px; padding: 8px 0 0 0; border-left: 2px dotted var(--line); }
+#steps li { display: grid; grid-template-columns: 26px 1fr auto; gap: 8px; align-items: center; padding: 5px 0 5px 12px; font-size: 14px; }
+#steps .arr { width: 26px; height: 26px; border-radius: 8px; background: var(--soft); display: grid; place-items: center; color: var(--ink); }
+#steps .m { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#steps .more { grid-template-columns: 1fr; }
+#route-view .apps { margin-top: 12px; }
+</style>
+<section id="sheet" aria-label="Ближайшие парковки">
+  <div id="grip">
+    <button id="handle" type="button" aria-label="Свернуть или развернуть список"><span></span></button>
+    <div id="status" role="status">Загружаю карту Нови-Сада…<span class="bar"><i id="bar"></i></span></div>
+    <header id="dest-head" hidden>
+      <p class="eyebrow" id="dest-eyebrow">Парковки рядом с</p>
+      <h1 id="dest-title"></h1>
+      <p id="dest-sub"></p>
+      <p id="summary"></p>
+    </header>
+    <header id="route-head" hidden>
+      <button type="button" class="icon-btn" id="route-back" aria-label="Назад к списку парковок">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12H5M11 6l-6 6 6 6"></path></svg>
+      </button>
+      <div>
+        <p class="eyebrow">Маршрут до парковки</p>
+        <h1 id="route-title"></h1>
+        <p id="route-sub"></p>
+        <p id="route-total"></p>
+      </div>
+    </header>
+  </div>
+  <div id="sheet-body">
+    <div id="list-view">
+      <div class="chips" id="chips" hidden>
+        <button class="chip" type="button" data-kind="all" aria-pressed="true">Все</button>
+        <button class="chip k-street" type="button" data-kind="street" aria-pressed="false"><i></i>Вдоль улиц</button>
+        <button class="chip k-lot" type="button" data-kind="lot" aria-pressed="false"><i></i>Площадки</button>
+        <button class="chip k-garage" type="button" data-kind="garage" aria-pressed="false"><i></i>Гаражи</button>
+        <button class="chip" type="button" data-flag="freeOnly" aria-pressed="false">Только бесплатные</button>
+        <button class="chip" type="button" data-flag="noCustomers" aria-pressed="false">Без клиентских</button>
+      </div>
+      <ol id="results"></ol>
+      <p id="empty" hidden></p>
+      <p id="hint" hidden>Долгое нажатие на карте ставит место назначения в эту точку. Нажатие на парковку показывает её в списке.</p>
+    </div>
+    <div id="route-view" hidden></div>
+  </div>
+</section>
+
+<style>
+#about { position: absolute; z-index: 10; inset: 0; background: rgba(8, 12, 20, .45); display: grid; align-items: end; }
+#about-card { background: var(--panel); border-radius: 22px 22px 0 0; max-height: 88%; overflow-y: auto; padding: 16px 16px calc(22px + env(safe-area-inset-bottom)); box-shadow: var(--shadow); }
+#about-card header { display: flex; align-items: center; gap: 8px; }
+#about-title { margin: 0; flex: 1; font: 800 22px/1.1 var(--display); }
+#about h2 { margin: 18px 0 6px; font: 600 12px/1 var(--display); letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+#about p, #about li { font-size: 14px; max-width: 62ch; }
+#about p { margin: 6px 0; }
+#about ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.legend { display: grid; gap: 6px; padding: 0 !important; list-style: none; }
+.legend li { display: flex; gap: 8px; align-items: center; }
+.legend i { width: 16px; height: 16px; border-radius: 5px; flex: none; }
+.opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.opts label { border: 1px solid var(--line); border-radius: 999px; padding: 7px 12px; font-size: 14px; display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.opts input { accent-color: var(--accent); margin: 0; }
+.opts label:has(input:checked) { background: var(--soft); border-color: var(--accent); }
+#stats { font-variant-numeric: tabular-nums; }
+@media (min-width: 900px) {
+  #top { left: 16px; top: 16px; right: auto; width: 400px; }
+  #sheet { left: 16px; top: 82px; bottom: 16px; right: auto; width: 400px; height: auto; max-height: none; border-radius: 18px; border: 1px solid var(--line); box-shadow: var(--shadow); }
+  #handle { display: none; }
+  #grip { padding-top: 14px; cursor: default; touch-action: auto; }
+  .chips { flex-wrap: wrap; overflow: visible; margin: 2px 0 6px; padding: 0; }
+  #tools { top: 16px; right: 16px; }
+  .zoom { display: grid; }
+  #attr { left: auto; right: 8px; bottom: 6px; }
+  #toast { left: calc(50% + 208px); bottom: 24px; }
+  #map-note { left: calc(50% + 208px); top: 24px; }
+  #pickbar { left: 432px; right: auto; bottom: 16px; }
+  #about { align-items: center; justify-items: center; }
+  #about-card { border-radius: 20px; width: 560px; max-height: 84%; }
+}
+</style>
+<div id="about" hidden role="dialog" aria-modal="true" aria-labelledby="about-title">
+  <div id="about-card">
+    <header>
+      <h1 id="about-title">Как это работает</h1>
+      <button type="button" class="icon-btn" id="about-close" aria-label="Закрыть">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+      </button>
+    </header>
+    <p>Вводишь место — получаешь ближайшие парковки, отсортированные по тому, сколько от них идти пешком. Расстояние считается по улицам и дорожкам, а не по прямой, поэтому парковка за рекой или за железной дорогой не окажется первой.</p>
+    <p>Кнопка «Маршрут» рисует путь прямо здесь: на машине от выбранной точки до парковки и пешком от парковки до места.</p>
+    <h2>Что на карте</h2>
+    <ul class="legend">
+      <li><i style="background:var(--street)"></i>Места вдоль улиц и парковочные карманы</li>
+      <li><i style="background:var(--lot)"></i>Площадки</li>
+      <li><i style="background:var(--garage)"></i>Гаражи: многоэтажные и подземные</li>
+      <li><i style="background:transparent;border:2px dashed var(--lot)"></i>Пунктир: парковка для клиентов заведения</li>
+      <li><i style="background:var(--accent);height:6px;border-radius:3px"></i>Синяя линия: путь на машине, точки: путь пешком</li>
+    </ul>
+    <h2>Дом</h2>
+    <p id="home-line"></p>
+    <h2>Запасной навигатор</h2>
+    <p>Подсказок по ходу движения («через 200 метров поверните») здесь нет. Для них в маршруте есть ссылка на навигатор:</p>
+    <div class="opts" id="nav-opts">
+      <label><input type="radio" name="nav" id="nav-google" value="google" checked>Google Карты</label>
+      <label><input type="radio" name="nav" id="nav-waze" value="waze">Waze</label>
+      <label><input type="radio" name="nav" id="nav-yandex" value="yandex">Яндекс Карты</label>
+    </div>
+    <h2>Показывать</h2>
+    <div class="opts">
+      <label><input type="checkbox" id="opt-private">Частные и дворовые парковки</label>
+    </div>
+    <h2>Чего здесь нет</h2>
+    <ul>
+      <li>Нет данных о том, свободно ли место прямо сейчас: показано, где парковаться можно.</li>
+      <li>Маршрут на машине учитывает одностороннее движение и закрытые проезды, но не пробки и не запреты поворотов. Время примерное.</li>
+      <li>Зоны и тарифы указаны только там, где их внесли в карту. Сверяйся со знаками на месте.</li>
+      <li>Число мест со знаком ≈ оценено по площади.</li>
+      <li>Уличная парковка размечена не на всех улицах, поэтому список может быть неполным.</li>
+    </ul>
+    <h2>Данные</h2>
+    <p id="stats">Загружаются…</p>
+    <p>Источник: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© участники OpenStreetMap</a>, лицензия ODbL. Данные лежат внутри страницы, поэтому карта обновляется только вместе с ней.</p>
+  </div>
+</div>
+
+</div>
+<script>window.PARKING_APP = 1;</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
